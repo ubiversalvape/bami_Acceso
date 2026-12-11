@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title>Bami Marc Chagall - Control Móvil</title>
     <meta name="theme-color" content="#121212">
-    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" type="text/javascript"></script>
 
     <style>
         * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -313,9 +313,14 @@
 
     <!-- ESCÁNER DE CÁMARA -->
     <div id="cameraContainer">
-        <div style="color:#fff; font-weight:700; margin-bottom:12px; text-align:center;">APUNTE AL CÓDIGO DEL DNI</div>
-        <div id="reader" style="width: 100%; max-width: 400px; border-radius:16px; overflow:hidden;"></div>
-        <button class="btn-pill btn-cancel" style="margin-top: 20px;" onclick="detenerCamara()">❌ CERRAR CÁMARA</button>
+        <div style="color:#00e676; font-weight:900; margin-bottom:6px; text-align:center;">APUNTE AL CÓDIGO DEL DNI O LICENCIA</div>
+        <div id="lblCamInfo" style="color:#94a3b8; font-size:12px; margin-bottom:10px; text-align:center;">Mantenga el documento horizontal a 18-25 cm</div>
+        <div id="reader" style="width: 100%; max-width: 440px; border-radius:16px; overflow:hidden; border:2px solid #00e676;"></div>
+        <input type="file" id="inputFotoCapturada" accept="image/*" capture="environment" style="display:none;" onchange="leerDesdeFoto(this)">
+        <div style="display:flex; gap:10px; margin-top: 16px; width:100%; max-width:440px;">
+            <button class="btn-pill btn-camera" style="flex:1;" onclick="document.getElementById('inputFotoCapturada').click()">📸 CAPTURAR FOTO</button>
+            <button class="btn-pill btn-cancel" style="flex:1;" onclick="detenerCamara()">❌ CERRAR</button>
+        </div>
     </div>
 
     <script>
@@ -543,33 +548,70 @@
             return String(valor).split('.')[0].replace(/\D/g, '').replace(/^0+/, '').trim();
         }
 
-        function extraerDni(texto) {
-            if (!texto) return "";
-            if (texto.includes('@')) {
-                const parts = texto.split('@');
+        function parsearDocumento(texto) {
+            if (!texto) return { dni: "", nombre: "NUEVO SOCIO" };
+            const raw = String(texto).trim();
+
+            if (raw.includes('@')) {
+                const parts = raw.split('@').map(p => p.trim());
+                if (parts.length >= 5) {
+                    const dni4 = limpiarDni(parts[4]);
+                    if (dni4.length >= 7 && dni4.length <= 8 && !/^\d+$/.test(parts[1])) {
+                        const nom = ((parts[2] || "") + " " + (parts[1] || "")).trim().toUpperCase();
+                        return { dni: dni4, nombre: nom || "NUEVO SOCIO" };
+                    }
+                }
+                if (parts[0] === "" && parts.length >= 6) {
+                    const dni1 = limpiarDni(parts[1]);
+                    if (dni1.length >= 7 && dni1.length <= 8) {
+                        const nom = ((parts[5] || "") + " " + (parts[4] || "")).trim().toUpperCase();
+                        return { dni: dni1, nombre: nom || "NUEVO SOCIO" };
+                    }
+                }
                 for (let i = 0; i < parts.length; i++) {
-                    const limpio = limpiarDni(parts[i]);
-                    if (limpio.length >= 7 && limpio.length <= 8) return limpio;
+                    const soloDig = parts[i].replace(/\D/g, '');
+                    if (soloDig.length === 7 || soloDig.length === 8) {
+                        const nomGen = parts.length > 2 ? ((parts[2] || "") + " " + (parts[1] || "")).trim().toUpperCase() : "NUEVO SOCIO";
+                        return { dni: limpiarDni(soloDig), nombre: nomGen || "NUEVO SOCIO" };
+                    }
                 }
             }
-            const match = texto.match(/(\d{7,8})/);
-            return match ? limpiarDni(match[1]) : limpiarDni(texto);
+
+            const matchEtiquetaDni = raw.match(/(?:DNI|DOC(?:UMENTO)?|LICENCIA|NRO\.?\s*LIC(?:ENCIA)?)\s*[:=\-]?\s*(\d{7,8})/i);
+            let apellidoLic = "";
+            let nombreLic = "";
+            const matchAp = raw.match(/APELLIDO[S]?\s*[:=\-]\s*([A-ZÁÉÍÓÚÑ\s]+)/i);
+            const matchNom = raw.match(/NOMBRE[S]?\s*[:=\-]\s*([A-ZÁÉÍÓÚÑ\s]+)/i);
+            if (matchAp) apellidoLic = matchAp[1].split(/[\r\n;@|]/)[0].trim().toUpperCase();
+            if (matchNom) nombreLic = matchNom[1].split(/[\r\n;@|]/)[0].trim().toUpperCase();
+
+            if (matchEtiquetaDni) {
+                return {
+                    dni: limpiarDni(matchEtiquetaDni[1]),
+                    nombre: (nombreLic + " " + apellidoLic).trim() || "NUEVO SOCIO"
+                };
+            }
+
+            const matchAislado = raw.match(/(?:^|\D)(\d{7,8})(?:\D|$)/);
+            const dniFinal = matchAislado ? limpiarDni(matchAislado[1]) : limpiarDni(raw);
+            return { dni: dniFinal, nombre: (nombreLic + " " + apellidoLic).trim() || "NUEVO SOCIO" };
+        }
+
+        function extraerDni(texto) {
+            return parsearDocumento(texto).dni;
         }
 
         function extraerNombre(texto) {
-            if (texto && texto.includes('@')) {
-                const parts = texto.split('@');
-                if (parts.length > 2) return (parts[2] + " " + parts[1]).trim().toUpperCase();
-            }
-            return "NUEVO SOCIO";
+            return parsearDocumento(texto).nombre;
         }
 
         function buscarSocioMovil() {
             const raw = document.getElementById('txtDniMovil').value.trim();
             if (!raw) return;
 
-            const dni = extraerDni(raw);
-            const nombre = extraerNombre(raw);
+            const datosDoc = parsearDocumento(raw);
+            const dni = datosDoc.dni;
+            const nombre = datosDoc.nombre;
 
             if (!dni) {
                 prepararSiguienteLectura();
@@ -828,33 +870,109 @@
             fetch(scriptUrl + "?" + params.toString(), { mode: 'no-cors' }).catch(function() {});
         }
 
+        function procesarCodigoLeido(decodedText) {
+            if (!decodedText) return;
+            const datos = parsearDocumento(decodedText);
+            if (!datos.dni) return;
+            if (navigator.vibrate) navigator.vibrate(90);
+            detenerCamara();
+            if (modoCamaraActual === "VISITA") {
+                document.getElementById('visitaDni').value = datos.dni;
+                if (datos.nombre !== "NUEVO SOCIO") document.getElementById('visitaNombre').value = datos.nombre;
+            } else {
+                document.getElementById('txtDniMovil').value = decodedText;
+                buscarSocioMovil();
+            }
+        }
+
         function iniciarCamara(modo) {
             modoCamaraActual = modo || "SOCIO";
+            if (typeof Html5Qrcode === "undefined") {
+                alert("⚠️ El módulo de cámara aún está cargando. Reintente en 2 segundos.");
+                return;
+            }
             document.getElementById('cameraContainer').style.display = "flex";
+            document.getElementById('lblCamInfo').innerText = "Cámara trasera activa — Enfoque el código completo";
+
             try {
-                html5QrCode = new Html5Qrcode("reader");
+                html5QrCode = new Html5Qrcode("reader", {
+                    formatsToSupport: [
+                        Html5QrcodeSupportedFormats.PDF_417,
+                        Html5QrcodeSupportedFormats.QR_CODE,
+                        Html5QrcodeSupportedFormats.CODE_128,
+                        Html5QrcodeSupportedFormats.DATA_MATRIX
+                    ],
+                    experimentalFeatures: {
+                        useBarCodeDetectorIfSupported: true
+                    }
+                });
+
                 html5QrCode.start(
                     { facingMode: "environment" },
-                    { fps: 10, qrbox: { width: 280, height: 180 } },
-                    function(decodedText) {
-                        detenerCamara();
-                        if (modoCamaraActual === "VISITA") {
-                            document.getElementById('visitaDni').value = extraerDni(decodedText);
-                            const nom = extraerNombre(decodedText);
-                            if (nom !== "NUEVO SOCIO") document.getElementById('visitaNombre').value = nom;
-                        } else {
-                            document.getElementById('txtDniMovil').value = decodedText;
-                            buscarSocioMovil();
+                    {
+                        fps: 15,
+                        qrbox: function(viewfinderWidth, viewfinderHeight) {
+                            return {
+                                width: Math.floor(viewfinderWidth * 0.92),
+                                height: Math.floor(viewfinderHeight * 0.38)
+                            };
+                        },
+                        videoConstraints: {
+                            facingMode: "environment",
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 }
                         }
+                    },
+                    function(decodedText) {
+                        procesarCodigoLeido(decodedText);
                     },
                     function(errorMessage) {}
                 ).catch(function(err) {
-                    alert("No se pudo acceder a la cámara. Verifique los permisos del navegador.");
-                    detenerCamara();
+                    alert("No se pudo iniciar el video en vivo. Use el botón 📸 CAPTURAR FOTO.");
                 });
             } catch (e) {
-                alert("Error iniciando lector de cámara.");
+                alert("Error iniciando lector de cámara: " + e.message);
                 detenerCamara();
+            }
+        }
+
+        function leerDesdeFoto(input) {
+            if (!input.files || !input.files[0]) return;
+            const file = input.files[0];
+            document.getElementById('lblCamInfo').innerText = "Procesando imagen...";
+
+            const procesar = function() {
+                const lector = new Html5Qrcode("reader", {
+                    formatsToSupport: [
+                        Html5QrcodeSupportedFormats.PDF_417,
+                        Html5QrcodeSupportedFormats.QR_CODE,
+                        Html5QrcodeSupportedFormats.CODE_128,
+                        Html5QrcodeSupportedFormats.DATA_MATRIX
+                    ]
+                });
+                lector.scanFile(file, false)
+                    .then(function(decodedText) {
+                        input.value = "";
+                        lector.clear();
+                        procesarCodigoLeido(decodedText);
+                    })
+                    .catch(function() {
+                        input.value = "";
+                        lector.clear();
+                        alert("⚠️ No se pudo leer el código en la foto. Acérquese un poco más evitando brillos.");
+                        iniciarCamara(modoCamaraActual);
+                    });
+            };
+
+            if (html5QrCode) {
+                html5QrCode.stop().then(function() {
+                    html5QrCode.clear();
+                    procesar();
+                }).catch(function() {
+                    procesar();
+                });
+            } else {
+                procesar();
             }
         }
 
