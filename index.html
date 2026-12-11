@@ -144,6 +144,7 @@
         .btn-sync { background-color: #27272a; color: #38bdf8; border: 1px solid #38bdf8; }
         .btn-cancel { background-color: #ef4444; color: #ffffff; }
         .btn-panic { background-color: #dc2626; color: #ffffff; border: 2px solid #fca5a5; }
+        .btn-sec { background-color: #334155; color: #ffffff; border: 1px solid #64748b; }
 
         .modal-overlay {
             display: none; position: fixed;
@@ -245,7 +246,7 @@
 
     <main class="main-container">
         <div style="background-color:#1e1e1e; border-radius:24px; padding:20px; display:flex; flex-direction:column; gap:12px;">
-            <input type="text" id="txtDniMovil" placeholder="INGRESAR / ESCANEAR DNI" autocomplete="off" autofocus>
+            <input type="text" id="txtDniMovil" placeholder="INGRESAR / ESCANEAR DNI" autocomplete="off">
             <button class="btn-pill btn-primary" onclick="buscarSocioMovil()">🔍 BUSCAR SOCIO</button>
             <button class="btn-pill btn-camera" onclick="iniciarCamara('SOCIO')">📷 ESCANEAR CON CÁMARA</button>
         </div>
@@ -318,9 +319,15 @@
 
     <!-- ESCÁNER DE CÁMARA -->
     <div id="cameraContainer">
-        <div style="color:#fff; font-weight:700; margin-bottom:12px; text-align:center;">APUNTE AL CÓDIGO DEL DNI</div>
-        <div id="reader" style="width: 100%; max-width: 400px; border-radius:16px; overflow:hidden;"></div>
-        <button class="btn-pill btn-cancel" style="margin-top: 20px;" onclick="detenerCamara()">❌ CERRAR CÁMARA</button>
+        <div style="color:#00e676; font-weight:900; margin-bottom:6px; text-align:center;">APUNTE AL CÓDIGO DEL DNI O LICENCIA</div>
+        <div id="lblCamStatus" style="color:#94a3b8; font-size:12px; margin-bottom:10px; text-align:center;">Encuadre el código de barras horizontalmente</div>
+        <div id="reader" style="width: 100%; max-width: 420px; border-radius:16px; overflow:hidden; border:2px solid #00e676;"></div>
+        <input type="file" id="inputFotoHtml5" accept="image/*" capture="environment" style="display:none;" onchange="escanearFotoHtml5(this)">
+        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; width:100%; max-width:420px;">
+            <button id="btnLenteHtml5" class="btn-pill btn-sec" style="display:none; flex:1; padding:12px; font-size:13px;" onclick="cambiarCamaraHtml5()">🔄 LENTE</button>
+            <button class="btn-pill btn-camera" style="flex:1; padding:12px; font-size:13px;" onclick="document.getElementById('inputFotoHtml5').click()">📸 FOTO</button>
+            <button class="btn-pill btn-cancel" style="flex:1; padding:12px; font-size:13px;" onclick="detenerCamara()">❌ CERRAR</button>
+        </div>
     </div>
 
     <script>
@@ -335,6 +342,8 @@
         let modoCamaraActual = "SOCIO";
         let toastTimer = null;
         let aforoActualMovil = 0;
+        let camarasDisponibles = [];
+        let idxCamaraActual = 0;
 
         function mostrarAvisoRapido(texto) {
             const toast = document.getElementById('toastAviso');
@@ -543,33 +552,71 @@
             return String(valor).split('.')[0].replace(/\D/g, '').replace(/^0+/, '').trim();
         }
 
-        function extraerDni(texto) {
-            if (!texto) return "";
-            if (texto.includes('@')) {
-                const parts = texto.split('@');
+        // Extractor preciso para DNI Argentino + Licencia Nacional de Conducir
+        function parsearDocumento(texto) {
+            if (!texto) return { dni: "", nombre: "NUEVO SOCIO" };
+            const raw = String(texto).trim();
+
+            if (raw.includes('@')) {
+                const parts = raw.split('@').map(p => p.trim());
+                if (parts.length >= 5) {
+                    const dni4 = limpiarDni(parts[4]);
+                    if (dni4.length >= 7 && dni4.length <= 8 && !/^\d+$/.test(parts[1])) {
+                        const nom = ((parts[2] || "") + " " + (parts[1] || "")).trim().toUpperCase();
+                        return { dni: dni4, nombre: nom || "NUEVO SOCIO" };
+                    }
+                }
+                if (parts[0] === "" && parts.length >= 6) {
+                    const dni1 = limpiarDni(parts[1]);
+                    if (dni1.length >= 7 && dni1.length <= 8) {
+                        const nom = ((parts[5] || "") + " " + (parts[4] || "")).trim().toUpperCase();
+                        return { dni: dni1, nombre: nom || "NUEVO SOCIO" };
+                    }
+                }
                 for (let i = 0; i < parts.length; i++) {
-                    const limpio = limpiarDni(parts[i]);
-                    if (limpio.length >= 7 && limpio.length <= 8) return limpio;
+                    const soloDig = parts[i].replace(/\D/g, '');
+                    if (soloDig.length === 7 || soloDig.length === 8) {
+                        const nomGen = parts.length > 2 ? ((parts[2] || "") + " " + (parts[1] || "")).trim().toUpperCase() : "NUEVO SOCIO";
+                        return { dni: limpiarDni(soloDig), nombre: nomGen || "NUEVO SOCIO" };
+                    }
                 }
             }
-            const match = texto.match(/(\d{7,8})/);
-            return match ? limpiarDni(match[1]) : limpiarDni(texto);
+
+            const matchEtiquetaDni = raw.match(/(?:DNI|DOC(?:UMENTO)?|LICENCIA|NRO\.?\s*LIC(?:ENCIA)?)\s*[:=\-]?\s*(\d{7,8})/i);
+            let apellidoLic = "";
+            let nombreLic = "";
+            const matchAp = raw.match(/APELLIDO[S]?\s*[:=\-]\s*([A-ZÁÉÍÓÚÑ\s]+)/i);
+            const matchNom = raw.match(/NOMBRE[S]?\s*[:=\-]\s*([A-ZÁÉÍÓÚÑ\s]+)/i);
+            if (matchAp) apellidoLic = matchAp[1].split(/[\r\n;@|]/)[0].trim().toUpperCase();
+            if (matchNom) nombreLic = matchNom[1].split(/[\r\n;@|]/)[0].trim().toUpperCase();
+
+            if (matchEtiquetaDni) {
+                return {
+                    dni: limpiarDni(matchEtiquetaDni[1]),
+                    nombre: (nombreLic + " " + apellidoLic).trim() || "NUEVO SOCIO"
+                };
+            }
+
+            const matchAislado = raw.match(/(?:^|\D)(\d{7,8})(?:\D|$)/);
+            const dniFinal = matchAislado ? limpiarDni(matchAislado[1]) : limpiarDni(raw);
+            return { dni: dniFinal, nombre: (nombreLic + " " + apellidoLic).trim() || "NUEVO SOCIO" };
+        }
+
+        function extraerDni(texto) {
+            return parsearDocumento(texto).dni;
         }
 
         function extraerNombre(texto) {
-            if (texto && texto.includes('@')) {
-                const parts = texto.split('@');
-                if (parts.length > 2) return (parts[2] + " " + parts[1]).trim().toUpperCase();
-            }
-            return "NUEVO SOCIO";
+            return parsearDocumento(texto).nombre;
         }
 
         function buscarSocioMovil() {
             const raw = document.getElementById('txtDniMovil').value.trim();
             if (!raw) return;
 
-            const dni = extraerDni(raw);
-            const nombre = extraerNombre(raw);
+            const datosDoc = parsearDocumento(raw);
+            const dni = datosDoc.dni;
+            const nombre = datosDoc.nombre;
 
             if (!dni) {
                 prepararSiguienteLectura();
@@ -828,29 +875,113 @@
             fetch(scriptUrl + "?" + params.toString(), { mode: 'no-cors' }).catch(function() {});
         }
 
-        function iniciarCamara(modo) {
+        function procesarLecturaCamara(decodedText) {
+            if (!decodedText) return;
+            const datos = parsearDocumento(decodedText);
+            if (!datos.dni) return;
+            if (navigator.vibrate) navigator.vibrate(80);
+            detenerCamara();
+            if (modoCamaraActual === "VISITA") {
+                document.getElementById('visitaDni').value = datos.dni;
+                if (datos.nombre !== "NUEVO SOCIO") document.getElementById('visitaNombre').value = datos.nombre;
+            } else {
+                document.getElementById('txtDniMovil').value = decodedText;
+                buscarSocioMovil();
+            }
+        }
+
+        async function iniciarCamara(modo) {
             modoCamaraActual = modo || "SOCIO";
+            if (document.activeElement) document.activeElement.blur();
             document.getElementById('cameraContainer').style.display = "flex";
+
+            try {
+                if (camarasDisponibles.length === 0) {
+                    const devices = await Html5Qrcode.getCameras();
+                    const traseras = devices.filter(d => /back|rear|trasera|environment/i.test(d.label));
+                    camarasDisponibles = traseras.length > 0 ? traseras : devices;
+                }
+            } catch (e) {}
+
+            document.getElementById('btnLenteHtml5').style.display = camarasDisponibles.length > 1 ? "flex" : "none";
+            if (idxCamaraActual >= camarasDisponibles.length) idxCamaraActual = 0;
+
+            const cameraConfig = camarasDisponibles.length > 0
+                ? camarasDisponibles[idxCamaraActual].id
+                : { facingMode: "environment" };
+
+            document.getElementById('lblCamStatus').innerText = "Lente " + (idxCamaraActual + 1) + "/" + Math.max(1, camarasDisponibles.length) + " — Encuadre el código ancho";
+
             html5QrCode = new Html5Qrcode("reader");
             html5QrCode.start(
-                { facingMode: "environment" },
-                { fps: 10, qrbox: { width: 250, height: 250 } },
-                function(decodedText) {
-                    detenerCamara();
-                    if (modoCamaraActual === "VISITA") {
-                        document.getElementById('visitaDni').value = extraerDni(decodedText);
-                        const nom = extraerNombre(decodedText);
-                        if (nom !== "NUEVO SOCIO") document.getElementById('visitaNombre').value = nom;
-                    } else {
-                        document.getElementById('txtDniMovil').value = decodedText;
-                        buscarSocioMovil();
+                cameraConfig,
+                {
+                    fps: 15,
+                    qrbox: function(viewfinderWidth, viewfinderHeight) {
+                        return {
+                            width: Math.floor(viewfinderWidth * 0.90),
+                            height: Math.floor(viewfinderHeight * 0.45)
+                        };
+                    },
+                    videoConstraints: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        advanced: [{ focusMode: "continuous" }]
                     }
+                },
+                function(decodedText) {
+                    procesarLecturaCamara(decodedText);
                 },
                 function(errorMessage) {}
             ).catch(function(err) {
-                alert("No se pudo acceder a la cámara. Verifique los permisos del navegador.");
-                detenerCamara();
+                alert("No se pudo acceder al video en vivo. Use el botón 📸 FOTO.");
             });
+        }
+
+        function cambiarCamaraHtml5() {
+            if (camarasDisponibles.length <= 1) return;
+            idxCamaraActual = (idxCamaraActual + 1) % camarasDisponibles.length;
+            if (html5QrCode) {
+                html5QrCode.stop().then(function() {
+                    html5QrCode.clear();
+                    iniciarCamara(modoCamaraActual);
+                }).catch(function() {
+                    iniciarCamara(modoCamaraActual);
+                });
+            }
+        }
+
+        function escanearFotoHtml5(input) {
+            if (!input.files || !input.files[0]) return;
+            const file = input.files[0];
+            document.getElementById('lblCamStatus').innerText = "Leyendo foto...";
+
+            const ejecutarScan = function() {
+                const lectorArchivo = new Html5Qrcode("reader");
+                lectorArchivo.scanFile(file, false)
+                    .then(function(decodedText) {
+                        input.value = "";
+                        lectorArchivo.clear();
+                        procesarLecturaCamara(decodedText);
+                    })
+                    .catch(function(err) {
+                        input.value = "";
+                        lectorArchivo.clear();
+                        alert("⚠️ No se pudo detectar el código en la foto. Acérquese un poco más y evite reflejos.");
+                        iniciarCamara(modoCamaraActual);
+                    });
+            };
+
+            if (html5QrCode) {
+                html5QrCode.stop().then(function() {
+                    html5QrCode.clear();
+                    ejecutarScan();
+                }).catch(function() {
+                    ejecutarScan();
+                });
+            } else {
+                ejecutarScan();
+            }
         }
 
         function detenerCamara() {
