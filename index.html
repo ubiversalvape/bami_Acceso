@@ -320,7 +320,7 @@
     <!-- ESCÁNER DE CÁMARA -->
     <div id="cameraContainer">
         <div style="color:#00e676; font-weight:900; margin-bottom:6px; text-align:center;">APUNTE AL CÓDIGO DEL DNI O LICENCIA</div>
-        <div id="lblCamStatus" style="color:#94a3b8; font-size:12px; margin-bottom:10px; text-align:center;">Encuadre el código de barras horizontalmente</div>
+        <div id="lblCamStatus" style="color:#94a3b8; font-size:12px; margin-bottom:10px; text-align:center;">Cámara Posterior — Encuadre el código ancho</div>
         <div id="reader" style="width: 100%; max-width: 420px; border-radius:16px; overflow:hidden; border:2px solid #00e676;"></div>
         <input type="file" id="inputFotoHtml5" accept="image/*" capture="environment" style="display:none;" onchange="escanearFotoHtml5(this)">
         <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; width:100%; max-width:420px;">
@@ -342,8 +342,8 @@
         let modoCamaraActual = "SOCIO";
         let toastTimer = null;
         let aforoActualMovil = 0;
-        let camarasDisponibles = [];
-        let idxCamaraActual = 0;
+        let camarasTraseras = [];
+        let idxCamaraActual = -1;
 
         function mostrarAvisoRapido(texto) {
             const toast = document.getElementById('toastAviso');
@@ -894,24 +894,23 @@
             modoCamaraActual = modo || "SOCIO";
             if (document.activeElement) document.activeElement.blur();
             document.getElementById('cameraContainer').style.display = "flex";
+            idxCamaraActual = -1;
 
             try {
-                if (camarasDisponibles.length === 0) {
-                    const devices = await Html5Qrcode.getCameras();
-                    const traseras = devices.filter(d => /back|rear|trasera|environment/i.test(d.label));
-                    camarasDisponibles = traseras.length > 0 ? traseras : devices;
-                }
+                const devices = await Html5Qrcode.getCameras();
+                camarasTraseras = devices.filter(function(d) {
+                    return !/front|frontal|user|selfie/i.test(d.label);
+                });
+                if (camarasTraseras.length === 0) camarasTraseras = devices;
             } catch (e) {}
 
-            document.getElementById('btnLenteHtml5').style.display = camarasDisponibles.length > 1 ? "flex" : "none";
-            if (idxCamaraActual >= camarasDisponibles.length) idxCamaraActual = 0;
+            document.getElementById('btnLenteHtml5').style.display = camarasTraseras.length > 1 ? "flex" : "none";
+            document.getElementById('lblCamStatus').innerText = "Cámara Posterior — Encuadre el código ancho";
 
-            const cameraConfig = camarasDisponibles.length > 0
-                ? camarasDisponibles[idxCamaraActual].id
-                : { facingMode: "environment" };
+            arrancarStreamCamara({ facingMode: "environment" });
+        }
 
-            document.getElementById('lblCamStatus').innerText = "Lente " + (idxCamaraActual + 1) + "/" + Math.max(1, camarasDisponibles.length) + " — Encuadre el código ancho";
-
+        function arrancarStreamCamara(cameraConfig) {
             html5QrCode = new Html5Qrcode("reader");
             html5QrCode.start(
                 cameraConfig,
@@ -924,9 +923,9 @@
                         };
                     },
                     videoConstraints: {
+                        facingMode: "environment",
                         width: { ideal: 1280 },
-                        height: { ideal: 720 },
-                        advanced: [{ focusMode: "continuous" }]
+                        height: { ideal: 720 }
                     }
                 },
                 function(decodedText) {
@@ -934,19 +933,22 @@
                 },
                 function(errorMessage) {}
             ).catch(function(err) {
-                alert("No se pudo acceder al video en vivo. Use el botón 📸 FOTO.");
+                alert("No se pudo acceder a la cámara posterior. Use el botón 📸 FOTO.");
             });
         }
 
         function cambiarCamaraHtml5() {
-            if (camarasDisponibles.length <= 1) return;
-            idxCamaraActual = (idxCamaraActual + 1) % camarasDisponibles.length;
+            if (camarasTraseras.length <= 1) return;
+            idxCamaraActual = (idxCamaraActual + 1) % camarasTraseras.length;
+            const siguienteId = camarasTraseras[idxCamaraActual].id;
+            document.getElementById('lblCamStatus').innerText = "Lente Trasero " + (idxCamaraActual + 1) + "/" + camarasTraseras.length;
+
             if (html5QrCode) {
                 html5QrCode.stop().then(function() {
                     html5QrCode.clear();
-                    iniciarCamara(modoCamaraActual);
+                    arrancarStreamCamara(siguienteId);
                 }).catch(function() {
-                    iniciarCamara(modoCamaraActual);
+                    arrancarStreamCamara(siguienteId);
                 });
             }
         }
