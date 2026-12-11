@@ -377,4 +377,511 @@
                     const est = String(item.estado || "").trim().toUpperCase();
                     if (est === "BLOQUEADO") return;
 
-                    const hStr = String(item.hora ||
+                    const hStr = String(item.hora || "");
+                    const match = hStr.match(/(\d{2}):(\d{2}):(\d{2})/);
+                    if (match) {
+                        const dtReg = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), parseInt(match[1], 10), parseInt(match[2], 10), parseInt(match[3], 10));
+                        if (dtReg > new Date(ahora.getTime() + 5 * 60000)) {
+                            dtReg.setDate(dtReg.getDate() - 1);
+                        }
+                        if (dtReg >= limite90Min) {
+                            conteo++;
+                        }
+                    }
+                });
+
+                actualizarBadgeAforo(conteo);
+            } catch (e) {}
+        }
+
+        setInterval(actualizarAforoDesdeNube, 10000);
+
+        window.addEventListener('online', actualizarEstadoRed);
+        window.addEventListener('offline', actualizarEstadoRed);
+
+        try {
+            const request = indexedDB.open("BamiMobileDB", 1);
+            request.onupgradeneeded = function(e) {
+                db = e.target.result;
+                if (!db.objectStoreNames.contains("socios")) db.createObjectStore("socios", { keyPath: "dni" });
+                if (!db.objectStoreNames.contains("pendientes")) db.createObjectStore("pendientes", { keyPath: "id", autoIncrement: true });
+                if (!db.objectStoreNames.contains("config")) db.createObjectStore("config", { keyPath: "id" });
+            };
+            request.onsuccess = function(e) {
+                db = e.target.result;
+                actualizarEstadoRed();
+                cargarDatosLocales();
+                if (navigator.onLine) {
+                    sincronizarConGoogle(true);
+                    actualizarAforoDesdeNube();
+                }
+            };
+        } catch (ex) {}
+
+        function actualizarEstadoRed() {
+            const sb = document.getElementById('statusBadge');
+            const txt = document.getElementById('txtStatus');
+            if (navigator.onLine) {
+                if (sb) sb.className = "status-badge online";
+                if (txt) txt.innerText = "ONLINE";
+                sincronizarPendientes();
+                actualizarAforoDesdeNube();
+            } else {
+                if (sb) sb.className = "status-badge offline";
+                if (txt) txt.innerText = "OFFLINE";
+            }
+        }
+
+        async function sincronizarConGoogle(silencioso) {
+            if (!navigator.onLine) {
+                if (!silencioso) alert("⚠️ Sin conexión a internet.");
+                return;
+            }
+            try {
+                const response = await fetch(scriptUrl + "?action=descargar");
+                const data = await response.json();
+                
+                if (data && data.socios && db) {
+                    const tx = db.transaction(["socios", "config"], "readwrite");
+                    const storeSocios = tx.objectStore("socios");
+                    const storeConfig = tx.objectStore("config");
+
+                    storeSocios.clear();
+                    data.socios.forEach(function(s) {
+                        s.dni = limpiarDni(s.dni);
+                        if (s.dni) storeSocios.put(s);
+                    });
+
+                    storeConfig.put({ id: "actividades", lista: data.listaActividades || [] });
+                    storeConfig.put({ id: "operadores", lista: data.operadores || [] });
+
+                    tx.oncomplete = function() {
+                        listaActividadesApp = data.listaActividades || [];
+                        listaOperadoresApp = data.operadores || [];
+                        poblarComboOperadores(listaOperadoresApp);
+                        actualizarAforoDesdeNube();
+                        if (!silencioso) mostrarAvisoRapido("✅ BASE SINCRONIZADA (" + data.socios.length + ")");
+                    };
+                }
+            } catch (ex) {
+                if (!silencioso) alert("❌ Error al sincronizar con Google.");
+            }
+        }
+
+        function cargarDatosLocales() {
+            if (!db) return;
+            try {
+                const tx = db.transaction("config", "readonly");
+                const store = tx.objectStore("config");
+                
+                const reqAct = store.get("actividades");
+                reqAct.onsuccess = function() { if (reqAct.result) listaActividadesApp = reqAct.result.lista; };
+
+                const reqOp = store.get("operadores");
+                reqOp.onsuccess = function() {
+                    if (reqOp.result) {
+                        listaOperadoresApp = reqOp.result.lista;
+                        poblarComboOperadores(listaOperadoresApp);
+                    }
+                };
+            } catch (e) {}
+        }
+
+        function poblarComboOperadores(ops) {
+            const cmb = document.getElementById('cmbOperadorMovil');
+            if (!cmb) return;
+            cmb.innerHTML = "";
+            
+            if (!ops || ops.length === 0) {
+                cmb.innerHTML = "<option value='GUARDIA_MOVIL'>GUARDIA MÓVIL</option>";
+                return;
+            }
+
+            ops.forEach(function(o) {
+                cmb.innerHTML += '<option value="' + o.nombre + '">' + o.nombre + '</option>';
+            });
+        }
+
+        function validarLoginMovil() {
+            const nombre = document.getElementById('cmbOperadorMovil').value;
+            const clave = document.getElementById('txtClaveMovil').value;
+
+            if (listaOperadoresApp.length === 0) {
+                if (clave === "Bami2026") {
+                    iniciarSesionOk(nombre || "GUARDIA_MOVIL");
+                } else {
+                    alert("Sin conexión inicial. Ingrese clave de respaldo.");
+                }
+                return;
+            }
+
+            const op = listaOperadoresApp.find(function(o) { return o.nombre === nombre; });
+            if (op && op.clave === clave) {
+                iniciarSesionOk(nombre);
+            } else {
+                alert("❌ Contraseña incorrecta.");
+                document.getElementById('txtClaveMovil').value = "";
+            }
+        }
+
+        function iniciarSesionOk(nombre) {
+            operadorLogueado = nombre;
+            document.getElementById('lblOperadorBar').innerText = "👤 OP: " + operadorLogueado.toUpperCase();
+            document.getElementById('loginScreen').style.setProperty('display', 'none', 'important');
+            prepararSiguienteLectura();
+            actualizarAforoDesdeNube();
+            registrarAuditoriaMovil("LOGIN_MOVIL", "Operador " + operadorLogueado + " inició sesión en móvil");
+        }
+
+        document.getElementById('txtDniMovil').addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') buscarSocioMovil();
+        });
+
+        function limpiarDni(valor) {
+            if (!valor) return "";
+            return String(valor).split('.')[0].replace(/\D/g, '').replace(/^0+/, '').trim();
+        }
+
+        function extraerDni(texto) {
+            if (!texto) return "";
+            if (texto.includes('@')) {
+                const parts = texto.split('@');
+                for (let i = 0; i < parts.length; i++) {
+                    const limpio = limpiarDni(parts[i]);
+                    if (limpio.length >= 7 && limpio.length <= 8) return limpio;
+                }
+            }
+            const match = texto.match(/(\d{7,8})/);
+            return match ? limpiarDni(match[1]) : limpiarDni(texto);
+        }
+
+        function extraerNombre(texto) {
+            if (texto && texto.includes('@')) {
+                const parts = texto.split('@');
+                if (parts.length > 2) return (parts[2] + " " + parts[1]).trim().toUpperCase();
+            }
+            return "NUEVO SOCIO";
+        }
+
+        function buscarSocioMovil() {
+            const raw = document.getElementById('txtDniMovil').value.trim();
+            if (!raw) return;
+
+            const dni = extraerDni(raw);
+            const nombre = extraerNombre(raw);
+
+            if (!dni) {
+                prepararSiguienteLectura();
+                return;
+            }
+
+            if (db) {
+                const tx = db.transaction("socios", "readonly");
+                const store = tx.objectStore("socios");
+                const req = store.get(dni);
+
+                req.onsuccess = function() {
+                    socioActual = req.result || { dni: dni, nombre: nombre, estado: "ACCEDE", actividades: "", nota: "" };
+                    procesarResultadoBusqueda(socioActual);
+                };
+                req.onerror = function() {
+                    socioActual = { dni: dni, nombre: nombre, estado: "ACCEDE", actividades: "", nota: "" };
+                    procesarResultadoBusqueda(socioActual);
+                };
+            } else {
+                socioActual = { dni: dni, nombre: nombre, estado: "ACCEDE", actividades: "", nota: "" };
+                procesarResultadoBusqueda(socioActual);
+            }
+        }
+
+        function procesarResultadoBusqueda(s) {
+            const est = (s.estado || "ACCEDE").trim().toUpperCase();
+            s.estado = est;
+
+            if (est === "BLOQUEADO" || est === "OBSERVADO") {
+                const icono = est === "BLOQUEADO" ? "🛑" : "⚠️";
+                const detalle = icono + " ESCANEO MÓVIL (" + est + ") - DNI: " + s.dni + " - Nombre: " + s.nombre + " - Motivo: " + (s.nota || "Sin nota");
+                enviarAlertaSeguridadMovil(detalle);
+            }
+
+            mostrarModalSocio(s);
+        }
+
+        function mostrarModalSocio(s) {
+            const badge = document.getElementById('badgeEstadoSocio');
+            badge.className = "badge-estado " + (s.estado || "ACCEDE");
+            badge.innerText = s.estado || "ACCEDE";
+
+            document.getElementById('lblNombreSocio').innerText = s.nombre || "NUEVO SOCIO";
+            document.getElementById('lblDniSocio').innerText = "DNI: " + s.dni;
+
+            const boxNota = document.getElementById('boxNota');
+            if (s.nota) {
+                boxNota.style.display = "block";
+                document.getElementById('lblNota').innerText = "⚠️ NOTA: " + s.nota;
+            } else {
+                boxNota.style.display = "none";
+            }
+
+            const container = document.getElementById('chipsContainer');
+            container.innerHTML = "";
+
+            const btnVisita = document.getElementById('btnPasarAVisita');
+            if (s.estado !== "BLOQUEADO" && s.estado !== "OBSERVADO") {
+                document.getElementById('boxActividades').style.display = "block";
+                btnVisita.style.display = "flex";
+                const actsPre = (s.actividades || "").split(',').map(a => a.trim().toUpperCase());
+                listaActividadesApp.forEach(function(act) {
+                    const isSel = actsPre.includes(act.toUpperCase()) ? " selected" : "";
+                    container.innerHTML += '<div class="chip' + isSel + '" onclick="toggleChip(this)" data-val="' + act + '">' + act.toUpperCase() + '</div>';
+                });
+            } else {
+                document.getElementById('boxActividades').style.display = "none";
+                btnVisita.style.display = "none";
+            }
+
+            document.getElementById('panelSocio').style.display = "flex";
+            if (navigator.vibrate) navigator.vibrate(s.estado === "BLOQUEADO" ? [200, 100, 200] : 50);
+        }
+
+        function convertirAVisita() {
+            if (!socioActual) return;
+            const dni = socioActual.dni;
+            const nom = socioActual.nombre === "NUEVO SOCIO" ? "" : socioActual.nombre;
+            cerrarPanel();
+            abrirModalVisita(dni, nom);
+        }
+
+        function abrirModalVisita(dniPre, nomPre) {
+            document.getElementById('visitaDni').value = dniPre || "";
+            document.getElementById('visitaNombre').value = nomPre || "";
+            document.getElementById('visitaEmpresa').value = "";
+            document.getElementById('panelVisita').style.display = "flex";
+            if (!dniPre) document.getElementById('visitaDni').focus();
+            else if (!nomPre) document.getElementById('visitaNombre').focus();
+            else document.getElementById('visitaEmpresa').focus();
+        }
+
+        function cerrarPanelVisita() {
+            document.getElementById('panelVisita').style.display = "none";
+            prepararSiguienteLectura();
+        }
+
+        function confirmarVisitaMovil() {
+            const dni = limpiarDni(document.getElementById('visitaDni').value);
+            const nombre = document.getElementById('visitaNombre').value.trim().toUpperCase();
+            const motivo = document.getElementById('visitaMotivo').value;
+            const empresa = document.getElementById('visitaEmpresa').value.trim().toUpperCase();
+
+            if (!dni || !nombre) {
+                alert("⚠️ Complete DNI y Nombre y Apellido.");
+                return;
+            }
+
+            const registro = {
+                tipo: "VISITA",
+                dni: dni,
+                nombre: nombre,
+                motivo: motivo,
+                empresa: empresa,
+                op: (operadorLogueado || "CELULAR") + " (MÓVIL)"
+            };
+
+            cerrarPanelVisita();
+            actualizarBadgeAforo(aforoActualMovil + 1);
+            mostrarAvisoRapido("✅ VISITA REGISTRADA");
+
+            if (db) {
+                const tx = db.transaction("pendientes", "readwrite");
+                tx.objectStore("pendientes").add(registro);
+                tx.oncomplete = function() {
+                    if (navigator.onLine) sincronizarPendientes();
+                };
+            } else {
+                if (navigator.onLine) enviarRegistroDirecto(registro);
+            }
+        }
+
+        function toggleChip(element) {
+            element.classList.toggle('selected');
+            if (navigator.vibrate) navigator.vibrate(30);
+        }
+
+        function cerrarPanel() {
+            document.getElementById('panelSocio').style.display = "none";
+            socioActual = null;
+            prepararSiguienteLectura();
+        }
+
+        function confirmarIngresoMovil() {
+            if (!socioActual) return;
+
+            const selectedElements = document.querySelectorAll('.chip.selected');
+            const selectedArray = [];
+            for (let i = 0; i < selectedElements.length; i++) {
+                selectedArray.push(selectedElements[i].getAttribute('data-val'));
+            }
+            const chipsSelected = selectedArray.join(", ");
+            const estadoActual = socioActual.estado || "ACCEDE";
+            
+            const registro = {
+                tipo: "SOCIO",
+                dni: socioActual.dni,
+                nombre: socioActual.nombre,
+                act: chipsSelected,
+                estado: estadoActual,
+                nota: socioActual.nota || "",
+                op: (operadorLogueado || "CELULAR") + " (MÓVIL)"
+            };
+
+            cerrarPanel();
+            if (estadoActual !== "BLOQUEADO") {
+                actualizarBadgeAforo(aforoActualMovil + 1);
+            }
+            mostrarAvisoRapido("✅ INGRESO REGISTRADO");
+
+            if (db) {
+                const tx = db.transaction("pendientes", "readwrite");
+                tx.objectStore("pendientes").add(registro);
+                tx.oncomplete = function() {
+                    if (navigator.onLine) sincronizarPendientes();
+                };
+            } else {
+                if (navigator.onLine) enviarRegistroDirecto(registro);
+            }
+        }
+
+        async function enviarRegistroDirecto(item) {
+            if (item.tipo === "VISITA") {
+                const params = new URLSearchParams({
+                    action: "registrarVisita",
+                    dni: item.dni || "",
+                    nombre: item.nombre || "",
+                    motivo: item.motivo || "VISITA",
+                    empresa: item.empresa || "",
+                    op: item.op || "CELULAR"
+                });
+                await fetch(scriptUrl + "?" + params.toString(), { mode: 'no-cors' });
+            } else {
+                const params = new URLSearchParams({
+                    action: "registrar",
+                    dni: item.dni || "",
+                    nombre: item.nombre || "",
+                    act: item.act || "",
+                    estado: item.estado || "ACCEDE",
+                    nota: item.nota || "",
+                    op: item.op || "CELULAR"
+                });
+                await fetch(scriptUrl + "?" + params.toString(), { mode: 'no-cors' });
+            }
+        }
+
+        async function sincronizarPendientes() {
+            if (!db || !navigator.onLine) return;
+            try {
+                const tx = db.transaction("pendientes", "readonly");
+                const store = tx.objectStore("pendientes");
+                const req = store.getAll();
+
+                req.onsuccess = async function() {
+                    const pendientes = req.result;
+                    if (!pendientes || pendientes.length === 0) return;
+
+                    for (let i = 0; i < pendientes.length; i++) {
+                        const item = pendientes[i];
+                        try {
+                            await enviarRegistroDirecto(item);
+                            const txDel = db.transaction("pendientes", "readwrite");
+                            txDel.objectStore("pendientes").delete(item.id);
+                        } catch (err) {}
+                    }
+                    setTimeout(actualizarAforoDesdeNube, 1500);
+                };
+            } catch (e) {}
+        }
+
+        function activarPanicoMovil() {
+            if (!confirm("🚨 ¿CONFIRMA ACTIVAR EL BOTÓN DE PÁNICO?\nSe enviará una alerta inmediata a Seguridad.")) return;
+            enviarAlertaSeguridadMovil("🚨 ¡BOTÓN DE PÁNICO ACTIVADO DESDE CELULAR!");
+            alert("⚡ ALERTA DE PÁNICO ENVIADA A TELEGRAM.");
+        }
+
+        function enviarAlertaSeguridadMovil(detalle) {
+            if (!navigator.onLine) return;
+            const params = new URLSearchParams({
+                action: "panico",
+                op: (operadorLogueado || "CELULAR") + " (MÓVIL)",
+                detalle: detalle
+            });
+            fetch(scriptUrl + "?" + params.toString(), { mode: 'no-cors' }).catch(function() {});
+        }
+
+        function registrarAuditoriaMovil(accion, detalle) {
+            if (!navigator.onLine) return;
+            const params = new URLSearchParams({
+                action: "auditoria",
+                op: (operadorLogueado || "CELULAR") + " (MÓVIL)",
+                accion: accion,
+                detalle: detalle
+            });
+            fetch(scriptUrl + "?" + params.toString(), { mode: 'no-cors' }).catch(function() {});
+        }
+
+        function iniciarCamara(modo) {
+            modoCamaraActual = modo || "SOCIO";
+            document.getElementById('cameraContainer').style.display = "flex";
+            try {
+                html5QrCode = new Html5Qrcode("reader", {
+                    formatsToSupport: [
+                        Html5QrcodeSupportedFormats.PDF_417,
+                        Html5QrcodeSupportedFormats.QR_CODE
+                    ],
+                    experimentalFeatures: {
+                        useBarCodeDetectorIfSupported: false
+                    },
+                    verbose: false
+                });
+                html5QrCode.start(
+                    { facingMode: "environment" },
+                    {
+                        fps: 15,
+                        qrbox: { width: 300, height: 120 },
+                        videoConstraints: {
+                            facingMode: "environment",
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 }
+                        }
+                    },
+                    function(decodedText) {
+                        detenerCamara();
+                        if (modoCamaraActual === "VISITA") {
+                            document.getElementById('visitaDni').value = extraerDni(decodedText);
+                            const nom = extraerNombre(decodedText);
+                            if (nom !== "NUEVO SOCIO") document.getElementById('visitaNombre').value = nom;
+                        } else {
+                            document.getElementById('txtDniMovil').value = decodedText;
+                            buscarSocioMovil();
+                        }
+                    },
+                    function(errorMessage) {}
+                ).catch(function(err) {
+                    alert("No se pudo acceder a la cámara. Verifique los permisos del navegador.");
+                    detenerCamara();
+                });
+            } catch (e) {
+                alert("Error iniciando lector de cámara.");
+                detenerCamara();
+            }
+        }
+
+        function detenerCamara() {
+            document.getElementById('cameraContainer').style.display = "none";
+            if (html5QrCode) {
+                html5QrCode.stop().then(function() {
+                    html5QrCode.clear();
+                }).catch(function() {});
+            }
+        }
+    </script>
+</body>
+</html>
